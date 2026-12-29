@@ -1,0 +1,23 @@
+# macOS
+.DS_Store
+
+# Agent/editor state
+.omc/
+**/.omc/
+
+# Build output (rebuild with the build scripts)
+TVCast.app/
+TVCastApp/build/
+/tvcast-audio
+Projector/OpenCast/build/
+Projector/OpenCast/out/
+
+# Signing keys: never publish. Generate your own (see README).
+Projector/OpenCast/signing/
+*.jks
+*.keystore
+*.pass
+
+# Python
+__pycache__/
+*.pyc

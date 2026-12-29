@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<packages>
+    <package>launcher</package>
+    <package>fun</package>
+    <package>bestv</package>
+    <package>qcode</package>
+    <package>media</package>
+    <package>market</package>
+    <package>voice</package>
+    <package>aispeech</package>
+    <package>live</package>
+    <package>dsyy</package>
+    <package>com.qy.file</package>
+    <package>toofifi</package>
+    <package>android</package>
+    <package>dbappstore</package>
+    <package>packageinstaller</package>
+</packages>
