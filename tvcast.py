@@ -986,12 +986,19 @@ Segment = collections.namedtuple("Segment", "data is_key psi")
 
 
 class _Client:
-    __slots__ = ("q", "addr", "drops")
+    __slots__ = ("q", "addr", "drops", "skip")
 
     def __init__(self, addr: str) -> None:
         self.q: "queue.Queue[Optional[bytes]]" = queue.Queue(maxsize=CLIENT_QUEUE_CHUNKS)
         self.addr = addr
         self.drops = 0
+        self.skip = 0       # 1: leave out video from the next keyframe on, 2: doing so until the one after
+
+
+def _without_pid(data: bytes, pid: int) -> bytes:
+    """`data` (whole TS packets) minus the packets of one stream."""
+    return b"".join(data[i:i + TS_PACKET] for i in range(0, len(data), TS_PACKET)
+                    if ((data[i + 1] & 0x1F) << 8 | data[i + 2]) != pid)
 
 
 def _put_drop_oldest(client: _Client, item: Optional[bytes]) -> None:
@@ -1097,7 +1104,14 @@ class Broadcaster:
                 while self.ring_size > self.ring_bytes and len(self.ring) > 1:
                     self.ring_size -= len(self.ring.popleft().data)
                 for c in self.clients:
-                    _put_drop_oldest(c, data)
+                    if c.skip and is_key:
+                        c.skip = 2 if c.skip == 1 else 0
+                    if c.skip == 2 and self.analyzer.video_pid is not None:
+                        rest = _without_pid(data, self.analyzer.video_pid)
+                        if rest:
+                            _put_drop_oldest(c, rest)
+                    else:
+                        _put_drop_oldest(c, data)
 
     def _read_stderr(self) -> None:
         assert self.proc is not None and self.proc.stderr is not None
@@ -1173,6 +1187,15 @@ class Broadcaster:
     def unsubscribe(self, client: _Client) -> None:
         with self.lock:
             self.clients.discard(client)
+
+    def skip_video(self, ip: str) -> bool:
+        """Leaves out one keyframe interval of video (sound goes on) for the
+        clients at `ip`, so that a player that fell behind can catch up."""
+        with self.lock:
+            hit = [c for c in self.clients if c.addr.rsplit(":", 1)[0] == ip and not c.skip]
+            for c in hit:
+                c.skip = 1
+        return bool(hit)
 
     def client_count(self) -> int:
         with self.lock:
@@ -1711,6 +1734,80 @@ def _print_failure(report: NegotiationReport, state: StreamState) -> None:
 TV_STOPPED_STATES = ("STOPPED", "PAUSED_PLAYBACK", "PAUSED_RECORDING", "NO_MEDIA_PRESENT")
 
 
+class DelayGuard:
+    """Keeps OpenCast on old Android TVs near live. Their decoder piles up frames
+    while it starts (or after a Wi-Fi stall) and then plays only ~1 % faster than
+    live. OpenCast 1.2+ reports its receive-to-screen time (a 5 s average) as
+    `delayMs`; when that is high, one keyframe interval of video is left out."""
+
+    LIMIT_MS = 300
+    GOOD_FOR = 60.0         # low this long before an earlier failed skip is forgotten
+    PERIOD = 2.0
+    SETTLE = 12.0           # until an average no longer contains frames from before the skip
+    MAX_WAIT = 300.0
+
+    def __init__(self, ip: str, port: int, broadcaster: Broadcaster, stop_event: threading.Event) -> None:
+        self.ip = ip
+        self.url = "http://%s:%d/api/status" % (ip, port)
+        self.broadcaster = broadcaster
+        self.stop_event = stop_event
+        self.wait = self.SETTLE
+        self.not_before = 0.0
+        self.before = 0     # delay when the last skip was made, 0 when it has been judged
+        self.next_skip = 0.0
+        self.good_since: Optional[float] = None
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+                return None
+
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, name="delay-guard", daemon=True).start()
+
+    def _run(self) -> None:
+        while not self.stop_event.wait(self.PERIOD) and not self.broadcaster.ended.is_set():
+            try:
+                with self.opener.open(self.url, timeout=3) as resp:
+                    st = json.loads(resp.read(65536).decode("utf-8", "replace"))
+                if not isinstance(st, dict) or "delayMs" not in st:
+                    vlog("OpenCast does not report its delay; not watching it")
+                    return
+                if st.get("live") and st.get("state") == "PLAYING":
+                    self.check(int(st["delayMs"]), time.monotonic())
+            except Exception as exc:        # odd replies must not end the guard, let alone the cast
+                vlog("OpenCast status not available: %s" % exc)
+
+    def check(self, delay: int, now: float) -> None:
+        if delay <= 0 or now < self.not_before:
+            return
+        if delay <= self.LIMIT_MS:
+            self.before = 0
+            if self.good_since is None:
+                self.good_since = now
+            elif now - self.good_since > self.GOOD_FOR:
+                self.wait = self.SETTLE
+            return
+        self.good_since = None
+        if self.before:
+            # Did not help much: this is simply how slow the player is, so ask less and less often.
+            helped = delay < self.before * 0.7
+            self.before = 0
+            if not helped:
+                self.wait = min(self.wait * 2, self.MAX_WAIT)
+                self.not_before = now + self.wait
+                return
+        if now < self.next_skip:
+            return
+        if self.broadcaster.skip_video(self.ip):
+            log("The TV is %d ms behind; skipping ahead" % delay)
+            self.before = delay
+            self.not_before = now + self.SETTLE
+            self.wait = min(self.wait * 2, self.MAX_WAIT)
+            self.next_skip = now + self.wait
+
+
 def monitor(avt: Optional[AVTransport], broadcaster: Broadcaster, stop_event: threading.Event,
             last_state: str = "", protocol: str = "") -> int:
     """Main loop while streaming. Returns the process exit code."""
@@ -1897,6 +1994,9 @@ def run_session(ffmpeg: str, source: str, renderer: Optional[Renderer], bind_ip:
                 return 1
             protocol = attempt.label
             log("Mirroring. Press Ctrl+C to stop.")
+            if _is_opencast(renderer):
+                DelayGuard(renderer.ip, urllib.parse.urlsplit(renderer.control_url).port or 80,
+                           broadcaster, stop_event).start()
         else:
             log("No TV mode: try  curl -o test.ts %s   (Ctrl+C to stop)" % url)
         exit_code = monitor(avt, broadcaster, stop_event, state.transport_state, protocol)

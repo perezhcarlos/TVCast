@@ -81,6 +81,7 @@ public final class CastService extends Service {
     @SuppressWarnings("deprecation")
     public void onCreate() {
         super.onCreate();
+        Tls12.enableOnOldAndroid();
         Player.I.init(this);
         startForeground(1, notification());
 

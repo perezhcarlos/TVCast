@@ -19,13 +19,19 @@ import io.nayuki.qrcodegen.QrCode;
 /** What the projector shows when OpenCast is opened: where to connect and how to cast. */
 public final class HomeActivity extends Activity {
     /** Screen mirroring comes first: it is what people want most. */
-    private static final String[][] MIRROR = {
+    private static final String[][] MIRROR = Config.TV ? new String[][]{
+            {"Mac", "TVCast menu-bar app \u2192 " + Config.FRIENDLY_NAME + ". Mirrors the whole screen with sound, no limit."},
+            {"iPhone / iPad", "Use the TV\u2019s own screen mirroring app. OpenCast plays photos, videos and links from the web page."},
+    } : new String[][]{
             {"iPhone / iPad / Mac", "Control Center \u2192 Screen Mirroring \u2192 Projector. Mirrors the whole screen with sound, no limit."},
             {"Mac, low delay", "TVCast menu-bar app \u2192 " + Config.FRIENDLY_NAME},
             {"Windows", "Open the Miracast app on this projector, then press Win+K and pick the projector."},
             {"Android", "Open the Miracast app on this projector, then use Cast / Smart View / Screen Mirroring on the phone."},
     };
-    private static final String[][] MORE = {
+    private static final String[][] MORE = Config.TV ? new String[][]{
+            {"Video apps with a cast button", "DLNA apps such as BubbleUPnP or Web Video Caster: pick " + Config.FRIENDLY_NAME + "."},
+            {"Using a VPN?", "Turn on its \u201cAllow LAN access\u201d option."},
+    } : new String[][]{
             {"Video apps with a cast button", "DLNA apps such as BubbleUPnP or Web Video Caster: pick " + Config.FRIENDLY_NAME + "."},
             {"YouTube", "Open SmartTube here \u2192 Settings \u2192 Remote control, then link the phone\u2019s YouTube app with the TV code."},
             {"Using a VPN?", "Turn on its \u201cAllow LAN access\u201d option."},
@@ -146,8 +152,8 @@ public final class HomeActivity extends Activity {
         if (!url.equals(shownUrl)) {
             shownUrl = url;
             urlView.setText(url.isEmpty() ? "No network" : url);
-            ipView.setText(ip.isEmpty() ? "Connect the projector to Wi-Fi first."
-                    : "Scan the code or type this address.\nSame Wi-Fi as the projector.");
+            ipView.setText(ip.isEmpty() ? "Connect the " + Config.DEVICE + " to Wi-Fi first."
+                    : "Scan the code or type this address.\nSame Wi-Fi as the " + Config.DEVICE + ".");
             qrView.setImageBitmap(url.isEmpty() ? null : qr(url));
         }
         String[] st = CastService.status();

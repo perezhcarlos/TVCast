@@ -5,6 +5,7 @@ import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
@@ -27,6 +28,9 @@ import java.util.concurrent.TimeUnit;
  */
 final class LiveTsPlayer {
     private static final String TAG = "OpenCast.LiveTs";
+
+    /** Average receive-to-screen time of the last few seconds, 0 when not known. */
+    static volatile int lastDelayMs;
 
     interface Listener {
         void onLiveVideoSize(int width, int height);
@@ -79,6 +83,7 @@ final class LiveTsPlayer {
     private boolean waitKey = true;
     private long lastVideoPtsUs;
     private int droppedInputs;
+    private Backlog backlog = Build.VERSION.SDK_INT < 21 ? new Backlog() : null;
     // Receive-to-screen timing, logged every few seconds (arrival time per queued pts).
     private final long[] statPts = new long[64];
     private final long[] statArrival = new long[64];
@@ -89,6 +94,123 @@ final class LiveTsPlayer {
     private volatile int audioRate;
     private volatile int audioChannels;
     private volatile int audioObjectType;
+
+    /**
+     * Keeps old video out of decoders that cannot fast-forward. The Konka TV's plays only
+     * about 1 % faster than live, so a second of backlog would take over a minute to go
+     * away. At the start frames are held until it is clear whether a live keyframe comes
+     * soon; if not, everything held is played, so no stream is ever kept from starting.
+     * Later, a stall is skipped only in streams with frequent keyframes. Reader thread only.
+     */
+    static final class Backlog {
+        static final int FEED = 0;              // give this unit to the decoder
+        static final int DROP = 1;
+        static final int HOLD = 2;              // keep it for now
+        static final int HOLD_ONLY_THIS = 3;    // a newer keyframe: forget what was held, keep this
+        static final int FEED_ONLY_THIS = 4;    // a live keyframe: forget what was held
+        static final int FEED_HELD = 5;         // play what was held, then this
+
+        private static final long HOLD_LIMIT_US = 1500000;
+        private static final long LATE_US = 300000;
+        private static final long GIVE_UP_US = 2500000;
+        private static final long MAX_KEY_INTERVAL_US = 2100000;
+        private static final long FORGIVE_US = 300000000L;
+        private static final int SPAN = 5;
+        private final long[] pts = new long[SPAN];
+        private final long[] arrival = new long[SPAN];
+        private int seen;
+        private long firstUs = -1;
+        private int held;
+        private boolean started;
+        private long bestLatenessUs;
+        private long lastPtsUs;
+        private long lastKeyPtsUs = -1;
+        private long keyIntervalUs = Long.MAX_VALUE;
+        private long skippingSinceUs = -1;
+        private long lateLimitUs = LATE_US;
+        private long lastSkipUs;
+
+        int decide(boolean key, long ptsUs, long arrivedUs) {
+            int slot = seen % SPAN;
+            // Backlog arrives faster than its timestamps advance; live video at the same pace.
+            boolean live = seen >= SPAN && (arrivedUs - arrival[slot]) * 10 >= (ptsUs - pts[slot]) * 6;
+            pts[slot] = ptsUs;
+            arrival[slot] = arrivedUs;
+            seen++;
+            if (key) {
+                if (lastKeyPtsUs >= 0) keyIntervalUs = Math.abs(ptsUs - lastKeyPtsUs);
+                lastKeyPtsUs = ptsUs;
+            }
+            long lateness = arrivedUs - ptsUs;
+            boolean jump = Math.abs(ptsUs - lastPtsUs) > 1000000;
+            lastPtsUs = ptsUs;
+            if (!started) return start(key, live, lateness, arrivedUs);
+
+            if (jump || lateness < bestLatenessUs) bestLatenessUs = lateness;
+            else bestLatenessUs += 5;                       // follows clock drift between the devices
+            long late = lateness - bestLatenessUs;
+            if (skippingSinceUs < 0) {
+                if (arrivedUs - lastSkipUs > FORGIVE_US) lateLimitUs = LATE_US;
+                if (late <= lateLimitUs || keyIntervalUs > MAX_KEY_INTERVAL_US) return FEED;
+                skippingSinceUs = arrivedUs;
+                lastSkipUs = arrivedUs;
+                lateLimitUs *= 2;                           // a sender that is always bursty stops this soon
+            }
+            boolean gaveUp = arrivedUs - skippingSinceUs > GIVE_UP_US;
+            if (!key || late > LATE_US / 2 && !gaveUp) return DROP;
+            if (gaveUp) bestLatenessUs = lateness;          // the delay really changed
+            skippingSinceUs = -1;
+            return FEED;
+        }
+
+        private int start(boolean key, boolean live, long lateness, long arrivedUs) {
+            if (firstUs < 0) {
+                if (!key) return DROP;                      // nothing can be decoded before a keyframe
+                firstUs = arrivedUs;
+                held = 1;
+                return HOLD;
+            }
+            boolean waited = arrivedUs - firstUs > HOLD_LIMIT_US;
+            if (key && (live || waited)) return begin(FEED_ONLY_THIS, lateness, arrivedUs);
+            // Live from the first frames on (there was no backlog), or no keyframe in sight.
+            if (waited || live && held <= SPAN + 1) return begin(FEED_HELD, lateness, arrivedUs);
+            held = key ? 1 : held + 1;
+            return key ? HOLD_ONLY_THIS : HOLD;
+        }
+
+        private int begin(int action, long lateness, long arrivedUs) {
+            started = true;
+            bestLatenessUs = lateness;
+            lastSkipUs = arrivedUs;
+            return action;
+        }
+    }
+
+    /** One video access unit, copied so that it can wait. */
+    private static final class Unit {
+        final byte[] data;
+        final long ptsUs;
+        final long arrivedUs;
+        final boolean key;
+        final int[] sets;
+
+        Unit(byte[] d, int size, long ptsUs, long arrivedUs, boolean key, int[] sets) {
+            data = java.util.Arrays.copyOf(d, size);
+            this.ptsUs = ptsUs;
+            this.arrivedUs = arrivedUs;
+            this.key = key;
+            this.sets = sets;
+        }
+    }
+
+    private static final int MAX_HELD_BYTES = 8 * 1024 * 1024;
+    private final java.util.ArrayList<Unit> heldUnits = new java.util.ArrayList<Unit>();
+    private int heldBytes;
+
+    private void clearHeld() {
+        heldUnits.clear();
+        heldBytes = 0;
+    }
 
     private static final class AudioFrame {
         final byte[] data;
@@ -175,6 +297,7 @@ final class LiveTsPlayer {
 
     void start() {
         running = true;
+        lastDelayMs = 0;
         startedAt = SystemClock.elapsedRealtime();
         reader = new Thread(new Runnable() {
             @Override
@@ -380,16 +503,47 @@ final class LiveTsPlayer {
 
         if (paused) {
             waitKey = true;
+            if (backlog != null) {                          // after the pause: start over at the live edge
+                backlog = new Backlog();
+                clearHeld();
+            }
             return;
         }
         long ptsUs = pts >= 0 ? pts * 100 / 9 : lastVideoPtsUs + 33333;
         lastVideoPtsUs = ptsUs;
 
+        int[] sets = {spsStart, spsEnd, ppsStart, ppsEnd};
+        if (backlog != null) {
+            int action = backlog.decide(key, ptsUs, arrivedUs);
+            if (action == Backlog.DROP) {
+                waitKey = true;
+                return;
+            }
+            if (action == Backlog.HOLD_ONLY_THIS || action == Backlog.FEED_ONLY_THIS) clearHeld();
+            if (action == Backlog.HOLD || action == Backlog.HOLD_ONLY_THIS) {
+                if (heldBytes + size > MAX_HELD_BYTES) clearHeld();   // absurd bitrate: decoding resumes at a keyframe
+                heldUnits.add(new Unit(d, size, ptsUs, arrivedUs, key, sets));
+                heldBytes += size;
+                return;
+            }
+            if (action == Backlog.FEED_HELD) {
+                for (Unit u : heldUnits) {
+                    if (!running) return;
+                    feedVideo(u.data, u.data.length, u.ptsUs, u.arrivedUs, u.key, u.sets);
+                }
+                clearHeld();
+            }
+        }
+        feedVideo(d, size, ptsUs, arrivedUs, key, sets);
+    }
+
+    private void feedVideo(byte[] d, int size, long ptsUs, long arrivedUs, boolean key, int[] sets) {
+        boolean hevc = videoType == TYPE_HEVC;
         if (videoCodec == null) {
             if (!key) return;
-            if (!hevc && (spsStart < 0 || ppsStart < 0)) return;
+            if (!hevc && (sets[0] < 0 || sets[2] < 0)) return;
             try {
-                openVideo(hevc, d, spsStart, spsEnd, ppsStart, ppsEnd);
+                openVideo(hevc, d, sets[0], sets[1], sets[2], sets[3]);
             } catch (Exception e) {
                 Log.e(TAG, "cannot open video decoder", e);
                 end("cannot open the video decoder: " + e.getMessage());
@@ -407,7 +561,7 @@ final class LiveTsPlayer {
         while (running) {
             int idx = c.dequeueInputBuffer(10000);
             if (idx >= 0) {
-                ByteBuffer ib = c.getInputBuffer(idx);
+                ByteBuffer ib = inputBuffer(c, idx);
                 if (ib == null || ib.capacity() < size) {
                     c.queueInputBuffer(idx, 0, 0, ptsUs, 0);
                     waitKey = true;
@@ -433,6 +587,18 @@ final class LiveTsPlayer {
         }
     }
 
+    /** One codec input buffer; Android 4.4 only offers the whole array. */
+    @SuppressWarnings("deprecation")
+    private static ByteBuffer inputBuffer(MediaCodec c, int idx) {
+        return Build.VERSION.SDK_INT >= 21 ? c.getInputBuffer(idx) : c.getInputBuffers()[idx];
+    }
+
+    /** Asks for the array every time, so INFO_OUTPUT_BUFFERS_CHANGED needs no handling. */
+    @SuppressWarnings("deprecation")
+    private static ByteBuffer outputBuffer(MediaCodec c, int idx) {
+        return Build.VERSION.SDK_INT >= 21 ? c.getOutputBuffer(idx) : c.getOutputBuffers()[idx];
+    }
+
     private static int findStartCode(byte[] d, int from, int size) {
         for (int i = from; i + 3 <= size; i++) {
             if (d[i + 2] > 1) {
@@ -456,7 +622,9 @@ final class LiveTsPlayer {
             }
         }
         MediaFormat f = MediaFormat.createVideoFormat(mime, w, h);
-        f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024);
+        // Android 4.4 aborts the whole process when the decoder refuses this size (a Konka TV
+        // does for 720p), so there the decoder keeps its own default.
+        if (Build.VERSION.SDK_INT >= 21) f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024);
         if (!hevc) {
             f.setByteBuffer("csd-0", annexB(d, spsStart, spsEnd));
             f.setByteBuffer("csd-1", annexB(d, ppsStart, ppsEnd));
@@ -602,6 +770,7 @@ final class LiveTsPlayer {
                     Log.i(TAG, "receive-to-screen " + statSum / statFrames / 1000 + " ms avg, " + statMax / 1000
                             + " ms max, " + statFrames * 1000000L / (shown - statSince) + " fps; pts "
                             + info.presentationTimeUs / 1000 + " ms shown at " + System.currentTimeMillis());
+                    lastDelayMs = (int) (statSum / statFrames / 1000);
                     statSince = shown;
                     statSum = 0;
                     statMax = 0;
@@ -692,7 +861,7 @@ final class LiveTsPlayer {
                 }
                 int idx = codec.dequeueInputBuffer(20000);
                 if (idx >= 0) {
-                    ByteBuffer ib = codec.getInputBuffer(idx);
+                    ByteBuffer ib = inputBuffer(codec, idx);
                     long t = f.ptsUs >= 0 ? f.ptsUs : fallbackPts;
                     fallbackPts = t + 21333;
                     if (ib != null && ib.capacity() >= f.data.length) {
@@ -713,10 +882,12 @@ final class LiveTsPlayer {
                         track = openTrack(rate, ch);
                         continue;
                     }
+                    if (o == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) continue;
                     if (o < 0) break;
-                    ByteBuffer ob = codec.getOutputBuffer(o);
+                    ByteBuffer ob = outputBuffer(codec, o);
                     if (ob != null && info.size > 0 && track != null) {
                         if (pcm.length < info.size) pcm = new byte[info.size];
+                        ob.clear();                 // Android 4.4 hands the same buffer object out again
                         ob.position(info.offset);
                         ob.get(pcm, 0, info.size);
                         if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) track.play();

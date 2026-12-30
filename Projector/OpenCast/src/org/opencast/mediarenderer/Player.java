@@ -411,7 +411,6 @@ final class Player {
         return am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0;
     }
 
-    @SuppressWarnings("deprecation")
     void setMuted(boolean mute) {
         if (mute) volume();                 // remember the level before it reads as 0
         AudioManager am = audio();
@@ -419,7 +418,10 @@ final class Player {
             am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
                     mute ? AudioManager.ADJUST_MUTE : AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI);
         } else {
-            am.setStreamMute(AudioManager.STREAM_MUSIC, mute);
+            // Before Android 6 a stream mute cannot be read back (seen on a Konka TV with 4.4.4),
+            // so mute is volume 0 and unmute restores the level from before.
+            if (mute) am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, AudioManager.FLAG_SHOW_UI);
+            else if (muted() && lastAudibleVolume > 0) setVolume(lastAudibleVolume);
         }
         changed(false);
     }

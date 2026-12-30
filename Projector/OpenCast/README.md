@@ -4,7 +4,7 @@ Cast receiver for the projector (Android 9, HiSilicon Hi3751V350, 192.168.1.28).
 It shows up on the network as **Projector (OpenCast)**, next to the bundled HappyCast ("My TV"), which
 stays installed as a fallback and is not touched.
 
-- Package: `org.opencast.mediarenderer`, version 1.0, minSdk 21, targetSdk 28
+- Package: `org.opencast.mediarenderer`, version 1.3, minSdk 19 (Android 4.4), targetSdk 28
 - Plain Java 8 against the Android framework only. No Gradle, AndroidX, Kotlin or native code.
 - Contract: `../SPEC.md`
 
@@ -27,16 +27,41 @@ Needs the Android SDK command line tools (build-tools 34.0.0, platform android-2
 The paths are at the top of `build.sh`.
 
 ```sh
-./build.sh          # writes out/OpenCast.apk (signed)
+./build.sh          # writes out/OpenCast.apk (signed), for the projector
+OPENCAST_TV_NAME="A55U" ./build.sh   # writes out/OpenCast-A55U.apk, for a TV with that name
 ```
 
-Steps inside: `aapt2 compile/link` -> `javac --release 8` -> `d8 --min-api 21` -> `zipalign` -> `apksigner`.
+Steps inside: `aapt2 compile/link` -> `javac --release 8` -> `d8 --min-api 19` -> `zipalign` -> `apksigner`.
 
 **Signing key:** `signing/opencast.jks`, password in `signing/keystore.pass`. Android only accepts an update
 signed with the same key. Keep both files; never regenerate them. If they are lost, the app has to be
 uninstalled before a new build can be installed.
 
 Icons are generated with `swift tools/make_icons.swift` (only needed when the artwork changes).
+
+### TV build (Android 4.4 and later)
+
+`OPENCAST_TV_NAME` builds the same app under another name ("A55U (OpenCast)"), with TV wording and without
+the hints for the projector's AirPlay, Miracast and SmartTube apps. Written for a 2017 Konka TV (MStar 6A638,
+Android 4.4.4). Version 1.1 was
+run on that TV on 2026-12-30: live test pattern, stop and restart, MP4, AVI, photos, seek, pause and uploads work.
+Version 1.2 crashed there on 720p streams
+(the decoder refused the requested input buffer); 1.3 does not. Measured with 1.3 on 2026-12-31: frames pile up
+while this decoder starts, so mirroring began 0.7-0.8 s behind and recovered by only about 1 % of real time.
+`tvcast.py` now watches `delayMs` and leaves out about a second of video when it is over 300 ms, which brought
+both 1080p and 720p to about 0.13 s. Other senders do not do this.
+`delayMs` in `/api/status` shows the receive-to-screen time during live mirroring. The low-delay decoder keys
+below are HiSilicon's, so they are not expected to help on MStar.
+
+On Android 4.4 the app turns on TLS 1.2 for its own web requests. Some `https` links can still fail, because
+the TV's certificate list is from its firmware date.
+
+Android 4.4 reads a response to its end when a connection is closed. After Stop on a chunked live stream, or
+with a server that does not answer HEAD with a length, some data may keep downloading in the background.
+Mirroring from the Mac app is not chunked and is not affected.
+
+If ADB is off, copy the APK to a FAT32 USB stick, open it in the TV's file manager, allow unknown sources,
+and open OpenCast once so its service starts.
 
 ## Install, update, uninstall
 

@@ -151,6 +151,7 @@ final class WebApi implements HttpServer.Handler {
         o.put("ip", Net.ip());
         o.put("version", Config.VERSION);
         o.put("live", s.live);
+        o.put("delayMs", s.live ? LiveTsPlayer.lastDelayMs : 0);
         o.put("error", s.error);
         return o.toString();
     }
@@ -166,14 +167,14 @@ final class WebApi implements HttpServer.Handler {
             throw new HttpServer.HttpError(400, "only http:// and https:// links can be played");
         }
         if (Net.isLocalOnly(url)) {
-            throw new HttpServer.HttpError(400, "this link points at the projector itself and cannot be played");
+            throw new HttpServer.HttpError(400, "this link points at the " + Config.DEVICE + " itself and cannot be played");
         }
         if (Media.isYouTube(url)) {
             Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(Media.youTubeForSmartTube(url)));
             i.setPackage(Config.SMARTTUBE_PACKAGE);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             if (i.resolveActivity(context.getPackageManager()) == null) {
-                throw new HttpServer.HttpError(503, "SmartTube is not installed on the projector");
+                throw new HttpServer.HttpError(503, "SmartTube is not installed on the " + Config.DEVICE);
             }
             player.stop();
             context.startActivity(i);
@@ -251,7 +252,7 @@ final class WebApi implements HttpServer.Handler {
         long free = dir.getUsableSpace() - Config.UPLOAD_RESERVE_BYTES - reservedBytes;
         if (bytes > free) {
             throw new HttpServer.HttpError(413, "the file is too big: " + (bytes >> 20)
-                    + " MB, but only " + Math.max(0, free >> 20) + " MB are free on the projector");
+                    + " MB, but only " + Math.max(0, free >> 20) + " MB are free on the " + Config.DEVICE);
         }
         reservedBytes += bytes;
     }

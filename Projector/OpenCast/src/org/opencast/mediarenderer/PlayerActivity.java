@@ -9,6 +9,7 @@ import android.media.AudioManager;
 import android.media.ExifInterface;
 import android.media.MediaPlayer;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.util.Log;
@@ -336,7 +337,7 @@ public final class PlayerActivity extends Activity implements SurfaceHolder.Call
         whenSurfaceReady = null;
         HttpURLConnection waiting = pendingLive;
         pendingLive = null;
-        if (waiting != null) waiting.disconnect();
+        if (waiting != null) drop(waiting);
         ui.removeCallbacks(ticker);
         if (live != null) {
             LiveTsPlayer l = live;
@@ -385,6 +386,63 @@ public final class PlayerActivity extends Activity implements SurfaceHolder.Call
                 || mime.equals("video/mp2p") || mime.equals("application/octet-stream") || mime.isEmpty();
     }
 
+    private static HttpURLConnection open(String uri) throws java.io.IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(uri).openConnection();
+        c.setConnectTimeout(8000);
+        // Also applies to the live stream later on: a sender may go quiet for a while.
+        c.setReadTimeout(30000);
+        c.setRequestProperty("User-Agent", "OpenCast/" + Config.VERSION + " (DLNA MediaRenderer)");
+        c.setRequestProperty("Accept", "*/*");
+        c.setRequestProperty("Icy-MetaData", "0");
+        c.setRequestProperty("Accept-Encoding", "identity");
+        c.setRequestProperty("transferMode.dlna.org", "Streaming");
+        return c;
+    }
+
+    /**
+     * Android 4.4 reads a response body to its end on disconnect(), so probing a big
+     * file with GET would download it. Asks with HEAD first: returns the kind when this
+     * is a plain file for MediaPlayer, or null when a GET is needed to decide.
+     */
+    private static String fixedLengthKind(String uri, String hint) {
+        HttpURLConnection c = null;
+        try {
+            c = open(uri);
+            c.setReadTimeout(5000);
+            c.setRequestMethod("HEAD");
+            if (c.getResponseCode() != 200) return null;
+            String length = c.getHeaderField("Content-Length");
+            if (length == null || Long.parseLong(length.trim()) <= 0) return null;
+            String type = c.getContentType();
+            type = type == null ? "" : type.trim().toLowerCase(Locale.US);
+            if (type.startsWith("image/")) return null;
+            return type.startsWith("audio/") ? "audio" : hint;
+        } catch (Exception e) {
+            Log.d(TAG, "HEAD probe failed: " + e);
+            return null;
+        } finally {
+            if (c != null) drop(c);
+        }
+    }
+
+    /** disconnect() that is safe on the UI thread: on Android 4.4 it can read from the network. */
+    private static void drop(final HttpURLConnection c) {
+        if (Build.VERSION.SDK_INT >= 21) {
+            c.disconnect();
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    c.disconnect();
+                } catch (RuntimeException e) {
+                    Log.d(TAG, "disconnect: " + e);
+                }
+            }
+        }, "disconnect").start();
+    }
+
     /** Runs off the UI thread: decides the engine, prepares what it needs, then hands over. */
     private void probe(final int session, final Player.Media m) {
         HttpURLConnection opened = null;
@@ -409,19 +467,18 @@ public final class PlayerActivity extends Activity implements SurfaceHolder.Call
                 startMediaPlayerOnUi(session, m, hint);
                 return;
             }
-            final HttpURLConnection c = (HttpURLConnection) new URL(uri).openConnection();
+            if (Build.VERSION.SDK_INT < 21 && !"image".equals(hint)) {
+                String fileKind = fixedLengthKind(uri, hint);
+                if (fileKind != null) {
+                    startMediaPlayerOnUi(session, m, fileKind);
+                    return;
+                }
+            }
+            final HttpURLConnection c = open(uri);
             opened = c;
-            c.setConnectTimeout(8000);
-            // Also applies to the live stream later on: a sender may go quiet for a while.
-            c.setReadTimeout(30000);
-            c.setRequestProperty("User-Agent", "OpenCast/" + Config.VERSION + " (DLNA MediaRenderer)");
-            c.setRequestProperty("Accept", "*/*");
-            c.setRequestProperty("Icy-MetaData", "0");
-            c.setRequestProperty("Accept-Encoding", "identity");
-            c.setRequestProperty("transferMode.dlna.org", "Streaming");
             int code = c.getResponseCode();
             if (code >= 400) {
-                c.disconnect();
+                drop(c);
                 throw new java.io.IOException("the sender answered HTTP " + code);
             }
             String type = c.getContentType();
@@ -441,7 +498,7 @@ public final class PlayerActivity extends Activity implements SurfaceHolder.Call
                     copy(in, f, 64L * 1024 * 1024);
                     showImage(session, decode(f));
                 } finally {
-                    c.disconnect();
+                    drop(c);
                     f.delete();
                 }
                 return;
@@ -460,7 +517,7 @@ public final class PlayerActivity extends Activity implements SurfaceHolder.Call
                 ts = looksLikeTs(head, n);
             }
             if (!ts) {
-                c.disconnect();
+                drop(c);
                 startMediaPlayerOnUi(session, m, kind);
                 return;
             }
@@ -469,7 +526,7 @@ public final class PlayerActivity extends Activity implements SurfaceHolder.Call
                 @Override
                 public void run() {
                     if (!current(session)) {
-                        c.disconnect();
+                        drop(c);
                         return;
                     }
                     pendingLive = c;
@@ -484,7 +541,7 @@ public final class PlayerActivity extends Activity implements SurfaceHolder.Call
             });
         } catch (final Exception e) {
             Log.w(TAG, "probe failed", e);
-            if (opened != null) opened.disconnect();
+            if (opened != null) drop(opened);
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
@@ -572,13 +629,13 @@ public final class PlayerActivity extends Activity implements SurfaceHolder.Call
 
     private void startLive(final int session, final Player.Media m, InputStream in, final HttpURLConnection c) {
         if (!current(session)) {
-            c.disconnect();
+            drop(c);
             return;
         }
         final Runnable close = new Runnable() {
             @Override
             public void run() {
-                c.disconnect();
+                drop(c);
             }
         };
         live = new LiveTsPlayer(in, close, surfaceView.getHolder().getSurface(), new LiveTsPlayer.Listener() {
