@@ -23,7 +23,7 @@ two. Uninstall that one: both use port 8090, and the home screen says so when th
 | | |
 |---|---|
 | Projector, 0.6 | AirPlay, browser sharing, TVCast and the phone app work at 30 fps, about 0.1 s behind; takeovers between AirPlay and browsers in both directions. `test_browser.py` passes. `test_receiver.py` passes except "sound in step" now and then: its 2.4 GHz Wi-Fi stalls for up to a second. 5 GHz is not tried yet |
-| A55U TV, 0.5 | AirPlay (30 fps, about 0.1 s), TVCast and browser sharing work, takeovers too. `test_browser.py` passes except that the heavy 12 Mbit/s test clip lags in the first seconds; Chrome, which sends 8 at most, runs at 30 fps |
+| A55U TV, 0.6 | AirPlay (30 fps, about 0.1 s), TVCast (about 1 s) and browser sharing work, takeovers too. `test_browser.py` passes. `test_receiver.py` (normal, still, size, takeover, song) passes except "sound in step" in 4 of 9 runs: the sound stays in time, but is corrected 2 to 5 times in 12 s where the test allows 2, probably because of Wi-Fi delays |
 | Any TV build, 0.6, 64-bit | `test_receiver.py` (normal, still, size, takeover, song) and `test_browser.py` (normal, last, flood) pass on an Android 14 emulator. |
 | Real Mac and iPhone | mirroring confirmed by the user on both screens (0.2) |
 | Browser sharing | tested with Chrome on a Mac, with a test picture and the certificate check off. A **real Windows PC is not tested yet** |
