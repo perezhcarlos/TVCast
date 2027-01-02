@@ -1,0 +1,122 @@
+--- a/lib/httpd.c	2027-01-02 16:33:27
++++ b/lib/httpd.c	2027-01-02 16:33:54
+@@ -46,6 +46,7 @@
+     connection_type_t type;
+     http_request_t *request;
+     int pending_remove;
++    unsigned int serial;
+ };
+ typedef struct http_connection_s http_connection_t;
+ 
+@@ -54,6 +55,7 @@
+     httpd_callbacks_t callbacks;
+     int max_connections;
+     int open_connections;
++    unsigned int last_serial;
+     http_connection_t *connections;
+     char nohold;
+ 
+@@ -273,6 +275,7 @@
+     httpd->open_connections++;
+     httpd->connections[i].socket_fd = fd;
+     httpd->connections[i].connected = 1;
++    httpd->connections[i].serial = ++httpd->last_serial;
+     httpd->connections[i].user_data = user_data;
+     httpd->connections[i].pending_remove = 0;
+     httpd->connections[i].type = CONNECTION_TYPE_UNKNOWN;   //should not be necessary ...
+@@ -406,7 +409,14 @@
+ 
+         /* full: devices that connected and never started anything make room */
+         if (httpd->open_connections >= httpd->max_connections) {
+-            httpd_remove_connections_by_type(httpd, CONNECTION_TYPE_UNKNOWN);
++            http_connection_t *oldest = NULL;
++            for (int i = 0; i < httpd->max_connections; i++) {
++                http_connection_t *c = &httpd->connections[i];
++                if (c->connected && c->type == CONNECTION_TYPE_UNKNOWN && (!oldest || c->serial < oldest->serial)) {
++                    oldest = c;
++                }
++            }
++            if (oldest) oldest->pending_remove = 1;
+         }
+ 
+         /* Get the correct nfds value and set rfds */
+--- a/lib/netutils.c	2027-01-02 16:33:27
++++ b/lib/netutils.c	2027-01-02 16:33:54
+@@ -212,3 +212,15 @@
+     freeaddrinfo(result);
+     return length;
+ }
++
++int
++netutils_init_stream_socket(unsigned short *port, int use_ipv6, int use_udp)
++{
++    unsigned short wanted = *port;
++    int fd = netutils_init_socket(port, use_ipv6, use_udp);
++    if (fd == -1 && wanted) {
++        *port = 0;
++        fd = netutils_init_socket(port, use_ipv6, use_udp);
++    }
++    return fd;
++}
+--- a/lib/netutils.h	2027-01-02 16:33:27
++++ b/lib/netutils.h	2027-01-02 16:33:54
+@@ -19,6 +19,8 @@
+ void netutils_cleanup();
+ 
+ int netutils_init_socket(unsigned short *port, int use_ipv6, int use_udp);
++/* the same, with any free port when another program has the one that was asked for */
++int netutils_init_stream_socket(unsigned short *port, int use_ipv6, int use_udp);
+ unsigned char *netutils_get_address(void *sockaddr, int *length, unsigned int *zone_id, unsigned short *port);
+ int netutils_parse_address(int family, const char *src, void *dst, int dstlen);
+ 
+--- a/lib/raop_ntp.c	2027-01-02 16:33:27
++++ b/lib/raop_ntp.c	2027-01-02 16:33:54
+@@ -216,7 +216,7 @@
+ {
+     assert(raop_ntp);
+     unsigned short tport = raop_ntp->timing_lport;
+-    int tsock = netutils_init_socket(&tport, use_ipv6, 1);
++    int tsock = netutils_init_stream_socket(&tport, use_ipv6, 1);
+ 
+     if (tsock == -1) {
+         goto sockets_cleanup;
+--- a/lib/raop_rtp.c	2027-01-02 16:33:27
++++ b/lib/raop_rtp.c	2027-01-02 16:33:54
+@@ -237,8 +237,8 @@
+ 
+     unsigned short cport = raop_rtp->control_lport;
+     unsigned short dport = raop_rtp->data_lport;
+-    int csock = netutils_init_socket(&cport, use_ipv6, 1);
+-    int dsock = netutils_init_socket(&dport, use_ipv6, 1);
++    int csock = netutils_init_stream_socket(&cport, use_ipv6, 1);
++    int dsock = netutils_init_stream_socket(&dport, use_ipv6, 1);
+ 
+     if (csock == -1 || dsock == -1) {
+         goto sockets_cleanup;
+--- a/lib/raop_rtp_mirror.c	2027-01-02 16:33:27
++++ b/lib/raop_rtp_mirror.c	2027-01-02 16:33:54
+@@ -818,6 +818,7 @@
+                             logger_log(raop_rtp_mirror->logger, LOGGER_INFO, "%s", plist_xml);
+                             free(plist_xml);
+                         }
++                        plist_free(root_node);
+                     }
+                 }
+                 break;
+@@ -836,6 +837,7 @@
+             }
+         }
+     }
++    free(payload);      /* of a picture that was cut off */
+     /* Close the stream file descriptor */
+     if (stream_fd != -1) {
+         CLOSESOCKET(stream_fd);
+@@ -867,7 +869,7 @@
+     assert(raop_rtp_mirror);
+ 
+     unsigned short dport = raop_rtp_mirror->mirror_data_lport;
+-    int dsock = netutils_init_socket(&dport, use_ipv6, 0);
++    int dsock = netutils_init_stream_socket(&dport, use_ipv6, 0);
+     if (dsock == -1) {
+         goto sockets_cleanup;
+     }

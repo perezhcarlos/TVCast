@@ -1,0 +1,210 @@
+--- a/lib/httpd.c
++++ b/lib/httpd.c
+@@ -21,6 +21,8 @@
+ #include <assert.h>
+ #include <stdbool.h>
+ #include <errno.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
+ 
+ #include "httpd.h"
+ #include "netutils.h"
+@@ -297,7 +299,8 @@
+         int sock_err = SOCKET_GET_ERROR();
+         logger_log(httpd->logger, LOGGER_ERR, "httpd: error in accept: %d %s",
+                    sock_err, SOCKET_ERROR_STRING(sock_err));
+-        return -1;
++        /* a client that is gone already does not end the server */
++        return sock_err == ECONNABORTED || sock_err == EINTR || sock_err == EAGAIN ? 0 : -1;
+     }
+ 
+     local_saddrlen = sizeof(local_saddr);
+@@ -320,6 +323,17 @@
+     }      
+     assert (local_zone_id == remote_zone_id);
+ 
++    /* one thread serves everybody: nobody may block it for long */
++    struct timeval io_timeout = { 2, 0 };
++    int keepalive = 1;
++    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *) &io_timeout, sizeof(io_timeout));
++    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char *) &io_timeout, sizeof(io_timeout));
++    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (const char *) &keepalive, sizeof(keepalive));
++    int keepidle = 30, keepintvl = 10, keepcnt = 3;
++    setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, (const char *) &keepidle, sizeof(keepidle));
++    setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, (const char *) &keepintvl, sizeof(keepintvl));
++    setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, (const char *) &keepcnt, sizeof(keepcnt));
++
+     ret = httpd_add_connection(httpd, fd, local, local_len, remote, remote_len, local_zone_id);
+     if (ret == -1) {
+         shutdown(fd, SHUT_RDWR);
+@@ -327,6 +341,12 @@
+         return 0;
+     }
+     return 1;
++}
++
++/* false once the thread has ended, for whatever reason */
++bool
++httpd_is_listening(httpd_t *httpd) {
++    return httpd->server_fd4 != -1 || httpd->server_fd6 != -1;
+ }
+ 
+ bool
+@@ -383,6 +403,11 @@
+         /* Set timeout value to 5ms */
+         tv.tv_sec = 1;
+         tv.tv_usec = 5000;
++
++        /* full: devices that connected and never started anything make room */
++        if (httpd->open_connections >= httpd->max_connections) {
++            httpd_remove_connections_by_type(httpd, CONNECTION_TYPE_UNKNOWN);
++        }
+ 
+         /* Get the correct nfds value and set rfds */
+         FD_ZERO(&rfds);
+@@ -422,6 +447,9 @@
+             continue;
+         } else if (nfds_set == -1) {
+             int sock_err = SOCKET_GET_ERROR();
++            if (sock_err == SOCKET_ERRORNAME(EINTR)) {
++                continue;
++            }
+             logger_log(httpd->logger, LOGGER_ERR,
+                        "httpd error in select: %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+             break;
+@@ -506,7 +534,7 @@
+                         httpd_remove_connection(httpd, connection, 0);
+                         break;
+                     } else if (ret == -1) {
+-                        if (errno == SOCKET_ERRORNAME(EAGAIN) || errno == SOCKET_ERRORNAME(EWOULDBLOCK) || errno == SOCKET_ERRORNAME(EINTR)) {
++                        if (errno == SOCKET_ERRORNAME(EINTR)) {
+                             continue;
+                         } else {
+                             httpd_remove_connection(httpd, connection, SOCKET_GET_ERROR());
+@@ -722,7 +750,7 @@
+     assert(httpd);
+ 
+     MUTEX_LOCK(httpd->run_mutex);
+-    if (!httpd->running || httpd->joined) {
++    if (httpd->joined) {     /* a thread that ended by itself still has to be joined */
+         MUTEX_UNLOCK(httpd->run_mutex);
+         return;
+     }
+--- a/lib/httpd.h
++++ b/lib/httpd.h
+@@ -37,6 +37,7 @@
+     void  (*conn_destroy)(void *ptr);
+ };
+ typedef struct httpd_callbacks_s httpd_callbacks_t;
++bool httpd_is_listening(httpd_t *httpd);
+ bool httpd_nohold(httpd_t *httpd);
+ void httpd_remove_known_connections(httpd_t *httpd);
+ void httpd_remove_connections_by_type(httpd_t *httpd, connection_type_t type);
+--- a/lib/raop_handlers.h
++++ b/lib/raop_handlers.h
+@@ -961,6 +961,9 @@
+                 if (conn->raop_rtp_mirror) {
+                     raop_rtp_mirror_init_aes(conn->raop_rtp_mirror, &stream_connection_id);
+                     raop_rtp_mirror_start(conn->raop_rtp_mirror, &dport, raop->clientFPSdata);
++                    if (!dport) {
++                        http_response_set_disconnect(response, 1);
++                    }
+                     logger_log(raop->logger, LOGGER_DEBUG, "Mirroring initialized successfully");
+                 } else {
+                     logger_log(raop->logger, LOGGER_ERR, "Mirroring not initialized at SETUP, playing will fail!");
+--- a/lib/raop_rtp_mirror.c
++++ b/lib/raop_rtp_mirror.c
+@@ -311,6 +311,7 @@
+                 logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG,
+                            "raop_rtp_mirror tcp socket was closed by client (recv returned 0); got %d bytes of 128 byte header",readstart);
+                 FD_CLR(stream_fd, &rfds);
++                CLOSESOCKET(stream_fd);
+                 stream_fd = -1;
+                 continue;
+             } else if (payload == NULL && ret == -1) {
+@@ -854,8 +855,6 @@
+     }
+ 
+     if (unsupported_codec) {
+-        CLOSESOCKET(raop_rtp_mirror->mirror_data_sock);
+-        raop_rtp_mirror_stop(raop_rtp_mirror);
+         raop_rtp_mirror->callbacks.video_reset(raop_rtp_mirror->callbacks.cls, RESET_TYPE_RTP_SHUTDOWN);
+     }
+ 
+@@ -903,6 +902,12 @@
+     assert(mirror_data_lport);
+     raop_rtp_mirror->show_client_FPS_data = show_client_FPS_data;
+ 
++    MUTEX_LOCK(raop_rtp_mirror->run_mutex);
++    bool ended = !raop_rtp_mirror->running && !raop_rtp_mirror->joined;
++    MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
++    if (ended) {        /* the last stream broke and the sender asks for a new one */
++        raop_rtp_mirror_stop(raop_rtp_mirror);
++    }
+     MUTEX_LOCK(raop_rtp_mirror->run_mutex);
+     if (raop_rtp_mirror->running || !raop_rtp_mirror->joined) {
+         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
+@@ -917,6 +922,7 @@
+     raop_rtp_mirror->mirror_data_lport = *mirror_data_lport;
+     if (raop_rtp_mirror_init_socket(raop_rtp_mirror, use_ipv6) < 0) {
+         logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "raop_rtp_mirror initializing socket failed");
++        *mirror_data_lport = 0;
+         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
+         return;
+     }
+@@ -939,7 +945,7 @@
+     /* Check that we are running and thread is not
+      * joined (should never be while still running) */
+     MUTEX_LOCK(raop_rtp_mirror->run_mutex);
+-    if (!raop_rtp_mirror->running || raop_rtp_mirror->joined) {
++    if (raop_rtp_mirror->joined) {     /* a thread that ended by itself still has to be joined */
+         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
+         return;
+     }
+--- a/lib/raop_rtp.c
++++ b/lib/raop_rtp.c
+@@ -807,7 +807,7 @@
+     /* Check that we are running and thread is not
+      * joined (should never be while still running) */
+     MUTEX_LOCK(raop_rtp->run_mutex);
+-    if (!raop_rtp->running || raop_rtp->joined) {
++    if (raop_rtp->joined) {     /* a thread that ended by itself still has to be joined */
+         MUTEX_UNLOCK(raop_rtp->run_mutex);
+         return;
+     }
+--- a/lib/raop.c
++++ b/lib/raop.c
+@@ -268,7 +268,10 @@
+     const char *host = http_request_get_header(request, "Host");
+     hls_request =  (host && !cseq && !client_session_id);
+ 
+-    if (conn->connection_type == CONNECTION_TYPE_UNKNOWN) {
++    /* a device that only asks what this receiver is must not end somebody's session */
++    bool only_looking = cseq && !strcmp(method, "GET") && !strncmp(url, "/info", 5);
++
++    if (conn->connection_type == CONNECTION_TYPE_UNKNOWN && !only_looking) {
+         if (cseq || ble) {
+             if (httpd_count_connection_type(raop->httpd, CONNECTION_TYPE_RAOP)) {
+                 char ipaddr[40] = { '\0' };
+@@ -396,9 +399,6 @@
+         free(header_str);
+     }
+     
+-    if (client_session_id) {
+-        assert(!strcmp(client_session_id, conn->client_session_id));
+-    }
+ 
+     logger_log(raop->logger, LOGGER_DEBUG, "Handling request %s with URL %s", method, url);
+     raop_handler_t handler = NULL;
+@@ -726,6 +726,11 @@
+         /* Cleanup the network */
+         netutils_cleanup();
+     }
++}
++
++int
++raop_is_listening(raop_t *raop) {
++    return httpd_is_listening(raop->httpd);
+ }
+ 
+ int

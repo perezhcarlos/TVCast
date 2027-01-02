@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Share this screen - {{NAME}}</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#0b1830,#0a3350);color:#fff;font:18px/1.5 system-ui,"Segoe UI",sans-serif}
+main{width:min(34rem,calc(100% - 3rem));padding:2rem 0}
+h1{font-size:2rem;line-height:1.2;margin:0 0 .5rem}
+p{color:#c9d6e4;margin:.5rem 0 1.25rem}
+button{font:inherit;font-weight:600;padding:.8rem 1.6rem;border:0;border-radius:.6rem;background:#7fd4ea;color:#06202c;cursor:pointer}
+button:hover{background:#a3e2f2}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+button:disabled{opacity:.5;cursor:default}
+#state{min-height:3em;margin-top:1.25rem}
+#state.bad{color:#ffc36b}
+</style>
+<main>
+<h1>Share this screen</h1>
+<p>It will appear on <b>{{NAME}}</b>.</p>
+<button id="go" type="button">Share this screen</button>
+<p id="state" role="status">To send sound too, choose the entire screen and turn on <b>Also share system audio</b>.</p>
+</main>
+<script type="text/plain" id="worker">
+let ws, encoder, size = '', latest = null, wantKey = true, lastSent = 0, rate = 8e6, slow = 0, slowAt = 0, ended = false;
+const now = () => Math.round(performance.now() * 1000);
+function send(type, ts, data) {
+  if (!ws || ws.readyState !== 1) return;
+  const m = new Uint8Array(9 + (data ? data.byteLength : 0));
+  m[0] = type;
+  new DataView(m.buffer).setBigUint64(1, BigInt(Math.max(0, ts)));
+  if (data) m.set(new Uint8Array(data), 9);
+  ws.send(m);
+  lastSent = performance.now();
+}
+function stop(why) {
+  if (ended) return;
+  ended = true;
+  if (latest) latest.close();
+  latest = null;
+  try { encoder && encoder.close(); } catch (e) {}
+  try { ws.close(); } catch (e) {}
+  postMessage({stop: why || ''});
+}
+async function configure(w, h) {
+  const k = Math.min(1, 1920 / w, 1080 / h);
+  const c = {width: Math.round(w * k / 2) * 2, height: Math.round(h * k / 2) * 2, bitrate: rate, framerate: 30,
+    latencyMode: 'realtime', avc: {format: 'annexb'}};
+  for (const codec of ['avc1.42E028', 'avc1.4D0028', 'avc1.640028', 'avc1.42001F']) {
+    const full = Object.assign({codec}, c);
+    const s = await VideoEncoder.isConfigSupported(full).catch(() => null);
+    if (s && s.supported) { encoder.configure(full); return; }
+  }
+  throw new Error('This browser cannot encode H.264 video. Try Chrome or Edge.');
+}
+function output(chunk) {
+  const d = new Uint8Array(chunk.byteLength);
+  chunk.copyTo(d);
+  send(1, chunk.timestamp, d.buffer);
+}
+let busy = false;
+async function pump() {
+  if (busy || ended || !latest || ws.readyState !== 1) return;
+  if (ws.bufferedAmount > rate / 8 / 5 || encoder.encodeQueueSize > 2) {       // 0.2 s behind: skip pictures
+    if (ws.bufferedAmount) {
+      slowAt = performance.now();
+      if (slow < 100) slow++;
+      else if (rate > 2e6) { rate /= 2; slow = 0; size = ''; }
+    }
+    return;
+  }
+  if (slow) slow--;                                                             // it was a short stall
+  if (rate < 8e6 && performance.now() - slowAt > 30000) { rate *= 2; slowAt = performance.now(); size = ''; }
+  busy = true;
+  const f = latest;
+  latest = null;
+  try {
+    const s = f.displayWidth + 'x' + f.displayHeight;
+    if (s !== size) { await configure(f.displayWidth, f.displayHeight); size = s; wantKey = true; }
+    if (!ended) encoder.encode(f, {keyFrame: wantKey});
+    wantKey = false;
+  } catch (e) { stop(e.message); }
+  f.close();
+  busy = false;
+}
+async function pictures(readable) {
+  const r = readable.getReader();
+  let last = -1e9;
+  while (true) {
+    const {value, done} = await r.read();
+    if (done || ended) { if (value) value.close(); return stop(''); }
+    const f = new VideoFrame(value, {timestamp: now()});
+    value.close();
+    if (latest) latest.close();
+    latest = f;
+    pump();
+  }
+}
+let samples = 0, t0 = 0;
+function sound(e) {
+  const t = now(), n = e.data.byteLength / 4;
+  let ts = t0 + samples * 1e6 / 44100;
+  if (Math.abs(t - ts) > 60000) { t0 = t; samples = 0; ts = t; }
+  samples += n;
+  if (ws.bufferedAmount < 2e6) send(2, Math.round(ts), e.data);
+}
+onmessage = e => {
+  const m = e.data;
+  if (m.end) return stop('');
+  encoder = new VideoEncoder({output, error: x => stop(x.message)});
+  ws = new WebSocket(m.url);
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => { postMessage({on: 1}); pictures(m.readable); };
+  ws.onclose = x => stop(x.reason || (x.code === 1000 ? '' : 'The connection to the screen ended.'));
+  if (m.audio) m.audio.onmessage = sound;
+  setInterval(() => { pump(); }, 15);
+  setInterval(() => { if (performance.now() - lastSent > 900) send(3, now()); }, 1000);
+};
+</script>
+<script>
+const go = document.getElementById('go'), state = document.getElementById('state');
+let worker, stream, audio;
+function say(t, bad) { state.textContent = t; state.className = bad ? 'bad' : ''; }
+function finish(why) {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (audio) audio.close();
+  if (worker) worker.terminate();
+  worker = stream = audio = null;
+  go.textContent = 'Share this screen';
+  go.disabled = false;
+  say(why || 'Sharing has ended.', !!why);
+}
+const grab = `registerProcessor('grab', class extends AudioWorkletProcessor {
+  constructor() { super(); this.b = new Int16Array(1024); this.n = 0; }
+  process(inputs) {
+    const i = inputs[0];
+    if (!i.length) return true;
+    const l = i[0], r = i[1] || l;
+    for (let k = 0; k < l.length; k++) {
+      this.b[this.n++] = Math.max(-1, Math.min(1, l[k])) * 32767;
+      this.b[this.n++] = Math.max(-1, Math.min(1, r[k])) * 32767;
+      if (this.n === 1024) { const d = this.b.slice().buffer; this.port.postMessage(d, [d]); this.n = 0; }
+    }
+    return true;
+  }
+});`;
+go.onclick = async () => {
+  if (worker) return worker.postMessage({end: 1});
+  go.disabled = true;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: {frameRate: {ideal: 30, max: 30}, width: {max: 3840}, height: {max: 2160}},
+      audio: {echoCancellation: false, noiseSuppression: false, autoGainControl: false}, systemAudio: 'include'});
+  } catch (e) {
+    return finish(e.name === 'NotAllowedError' ? 'Nothing was shared. Click the button and choose a screen or a window.' : e.message);
+  }
+  try {
+    const track = stream.getVideoTracks()[0];
+    const readable = new MediaStreamTrackProcessor({track, maxBufferSize: 2}).readable;
+    const send = [readable];
+    let port = null;
+    if (stream.getAudioTracks().length) {
+      audio = new AudioContext({sampleRate: 44100});
+      await audio.audioWorklet.addModule(URL.createObjectURL(new Blob([grab], {type: 'text/javascript'})));
+      const node = new AudioWorkletNode(audio, 'grab', {numberOfOutputs: 0, channelCount: 2, channelCountMode: 'explicit'});
+      audio.createMediaStreamSource(stream).connect(node);
+      port = node.port;
+      send.push(port);
+    }
+    worker = new Worker(URL.createObjectURL(new Blob([document.getElementById('worker').textContent], {type: 'text/javascript'})));
+    worker.onmessage = e => {
+      if (e.data.on) {
+        go.disabled = false;
+        go.textContent = 'Stop sharing';
+        say(port ? 'Sharing with sound. Keep this tab open.' : 'Sharing without sound. Keep this tab open. For sound, share the entire screen with system audio on.');
+      } else finish(e.data.stop);
+    };
+    worker.onerror = e => finish(e.message);
+    worker.postMessage({url: 'wss://' + location.host + '/mirror', readable, audio: port}, send);
+  } catch (e) { finish(e.message); }
+};
+if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+  go.disabled = true;
+  say('This browser cannot share its screen. On a computer, use Chrome or Edge.', true);
+} else if (!window.MediaStreamTrackProcessor || !window.VideoEncoder) {
+  go.disabled = true;
+  say('This browser cannot do it yet. Use Chrome or Edge.', true);
+}
+</script>
+</html>

@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0c0e12">
+<title>OpenCast</title>
+<style>
+:root{
+  --bg:#0c0e12; --card:#151920; --card2:#1c212b; --line:#2a303c;
+  --text:#eef0f4; --dim:#9aa3b2; --amber:#ffb53d; --amber-d:#3a2a0c;
+  --ok:#5fd68a; --bad:#ff6b5e; --bad-d:#3a1613;
+  --r:18px;
+  --font:ui-rounded,"SF Pro Rounded","Avenir Next","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html{background:var(--bg)}
+body{margin:0;background:radial-gradient(120% 60% at 50% -10%,#1b2230 0,var(--bg) 60%) no-repeat,var(--bg);color:var(--text);font:16px/1.4 var(--font);min-height:100vh;padding:max(14px,env(safe-area-inset-top)) 14px max(28px,env(safe-area-inset-bottom))}
+main{max-width:560px;margin:0 auto}
+header{display:flex;align-items:center;justify-content:space-between;padding:6px 2px 14px}
+h1{margin:0;font-size:26px;letter-spacing:-.5px;font-weight:800}
+h1 b{color:var(--amber);font-weight:800}
+.conn{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--dim);max-width:55%;text-align:right}
+.dot{width:10px;height:10px;border-radius:50%;background:#555;flex:none}
+.conn.ok .dot{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.conn.bad .dot{background:var(--bad)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:14px}
+h2{margin:0 0 12px;font-size:13px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);font-weight:700}
+button,.btn{font:inherit;color:var(--text);background:var(--card2);border:1px solid var(--line);border-radius:14px;min-height:56px;padding:0 16px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:700;touch-action:manipulation;user-select:none;-webkit-user-select:none;text-decoration:none}
+button:active,.btn:active{transform:scale(.97);background:#262d3a}
+button:disabled{opacity:.35;pointer-events:none}
+.primary{background:var(--amber);color:#201400;border-color:var(--amber)}
+.primary:active{background:#e89d22}
+.wide{width:100%}
+:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+.banner{display:none;background:var(--bad-d);border:1px solid #6b2a24;color:#ffd2cc;border-radius:14px;padding:12px 14px;margin-bottom:14px;font-size:15px}
+.banner.show{display:block}
+.banner b{display:block;margin-bottom:2px;color:#fff}
+.banner.info{background:var(--amber-d);border-color:#6b4d14;color:#ffe3ad}
+/* now playing */
+.title{font-size:20px;font-weight:800;line-height:1.25;word-break:break-word;margin:0 0 4px}
+.sub{color:var(--dim);font-size:14px;margin-bottom:14px}
+.chip{display:inline-block;padding:2px 9px;border-radius:99px;background:var(--card2);border:1px solid var(--line);font-size:12px;font-weight:700;letter-spacing:.06em;margin-right:6px;text-transform:uppercase}
+.chip.PLAYING{color:var(--ok);border-color:#2c6b45}.chip.PAUSED{color:var(--amber);border-color:#6b4d14}.chip.LOADING{color:#7fb6ff}
+.seek{display:flex;align-items:center;gap:10px;margin-bottom:14px;font-variant-numeric:tabular-nums;font-size:14px;color:var(--dim)}
+.seek span{min-width:44px}.seek span:last-child{text-align:right}
+input[type=range]{-webkit-appearance:none;appearance:none;flex:1;height:36px;background:transparent;margin:0}
+input[type=range]::-webkit-slider-runnable-track{height:8px;border-radius:4px;background:linear-gradient(90deg,var(--amber) var(--p,0%),#2d3442 var(--p,0%))}
+input[type=range]::-moz-range-track{height:8px;border-radius:4px;background:#2d3442}
+input[type=range]::-moz-range-progress{height:8px;border-radius:4px;background:var(--amber)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:28px;height:28px;border-radius:50%;background:#fff;border:0;margin-top:-10px;box-shadow:0 1px 6px #000a}
+input[type=range]::-moz-range-thumb{width:28px;height:28px;border-radius:50%;background:#fff;border:0}
+.row{display:grid;gap:10px;margin-bottom:10px}
+.r4{grid-template-columns:1fr 1.4fr 1fr 1fr}
+.r3{grid-template-columns:1fr 1fr 1fr}
+.row button{padding:0 6px;font-size:15px}
+#bPlay{font-size:20px}
+.vol{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:14px;margin-top:2px}
+.vol .bar{flex:1;height:8px;border-radius:4px;background:#2d3442;overflow:hidden}
+.vol .bar i{display:block;height:100%;background:var(--dim);width:0}
+.hide{display:none!important}
+/* send */
+.pick{min-height:84px;font-size:18px;flex-direction:column;gap:2px}
+.pick small{font-weight:500;color:#5a3d00;font-size:13px}
+#file{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
+.q{list-style:none;margin:12px 0 0;padding:0}
+.q li{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:8px;font-size:14px}
+.q .n{display:flex;justify-content:space-between;gap:10px}
+.q .n span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700}
+.q .st{color:var(--dim);white-space:nowrap}
+.q .done .st{color:var(--ok)}.q .fail .st{color:var(--bad)}
+.pbar{height:8px;border-radius:4px;background:#2d3442;margin:8px 0 6px;overflow:hidden}
+.pbar i{display:block;height:100%;width:0;background:var(--amber);transition:width .15s}
+.pinfo{display:flex;justify-content:space-between;color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
+.qact{display:flex;gap:10px;margin-top:10px}
+.qact button{flex:1;min-height:52px}
+/* link */
+.link{display:flex;gap:10px}
+.link input{flex:1;min-width:0;font:inherit;font-size:16px;color:var(--text);background:#0f1217;border:1px solid var(--line);border-radius:14px;padding:0 14px;min-height:56px}
+.link button{flex:none;min-width:84px}
+.msg{margin-top:10px;font-size:14px;min-height:0}
+.msg.ok{color:var(--ok)}.msg.err{color:#ff9a90}
+/* help */
+details{border-top:1px solid var(--line)}
+details:first-of-type{border-top:0}
+summary{list-style:none;cursor:pointer;min-height:52px;display:flex;align-items:center;justify-content:space-between;font-weight:700;padding:0 2px}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";color:var(--amber);font-size:24px;font-weight:400}
+details[open] summary::after{content:"\2212"}
+details div{padding:0 2px 14px;color:#cfd5df;font-size:15px}
+details p{margin:0 0 8px}
+code{background:#0f1217;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:14px;color:var(--amber);word-break:break-all}
+footer{text-align:center;color:#5d6676;font-size:12px;padding-top:6px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Open<b>Cast</b></h1>
+  <div class="conn" id="conn" role="status" aria-live="polite"><span class="dot"></span><span id="connTxt">Connecting...</span></div>
+</header>
+
+<div class="banner" id="offline" role="alert">
+  <b>Can't reach the projector</b>
+  Make sure this phone is on the same Wi-Fi as the projector. If you use a VPN, turn on "Allow LAN access" (or "Bypass local network") in the VPN app. <a href="#help-vpn" style="color:inherit">More help</a>
+</div>
+
+<section class="card" aria-labelledby="hNow">
+  <h2 id="hNow">Now playing</h2>
+  <p class="title" id="title">Nothing playing</p>
+  <div class="sub"><span class="chip" id="state">IDLE</span><span id="meta">Send a file or paste a link below.</span></div>
+
+  <div id="seekWrap" class="seek hide">
+    <span id="tPos">0:00</span>
+    <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek">
+    <span id="tDur">0:00</span>
+  </div>
+
+  <div class="row r4" id="ctl">
+    <button id="bBack" aria-label="Back 10 seconds">-10 s</button>
+    <button id="bPlay" aria-label="Play or pause">&#9654;&#65038;</button>
+    <button id="bFwd" aria-label="Forward 10 seconds">+10 s</button>
+    <button id="bStop" aria-label="Stop">&#9632; Stop</button>
+  </div>
+  <div class="row r3" id="volRow">
+    <button id="bVolDn" aria-label="Volume down">Vol -</button>
+    <button id="bMute" aria-label="Mute" aria-pressed="false">Mute</button>
+    <button id="bVolUp" aria-label="Volume up">Vol +</button>
+  </div>
+  <div class="vol" id="volInfo"><span>Volume</span><div class="bar"><i id="volFill"></i></div><span id="volTxt">-</span></div>
+</section>
+
+<section class="card" id="phone" aria-labelledby="hPhone" hidden>
+  <h2 id="hPhone">Share this phone's screen</h2>
+  <p><b>First time:</b> <a href="/share.apk">download the OpenCast Share app</a> and open the file. Android asks you to allow installing apps from your browser, because the app comes from this projector and not from a store.</p>
+  <p><b>Then:</b> <a id="phoneGo" href="#">share this phone's screen</a>, or open the app at any time.</p>
+</section>
+
+<section class="card" id="pc" aria-labelledby="hPc" hidden>
+  <h2 id="hPc">Share this computer's screen</h2>
+  <p>For Windows and other computers, in Chrome or Edge. Nothing to install.</p>
+  <p><a id="pcGo" href="#">Share this computer's screen</a></p>
+  <p>The first time, the browser warns that the connection is not private. That is because the projector made its own certificate. Choose <b>Advanced</b>, then <b>Continue</b>.</p>
+</section>
+
+<section class="card" aria-labelledby="hSend">
+  <h2 id="hSend">Send a photo, video or song</h2>
+  <label class="btn primary pick wide" for="file">Choose from this phone<small>Photos, videos, music. You can pick several.</small></label>
+  <input type="file" id="file" multiple accept="image/*,video/*,audio/*">
+  <ul class="q" id="queue" aria-live="polite"></ul>
+  <div class="qact hide" id="qact">
+    <button id="bNext" class="primary hide"></button>
+    <button id="bCancel">Cancel</button>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="hLink">
+  <h2 id="hLink">Play a link</h2>
+  <form class="link" id="linkForm" autocomplete="off">
+    <input id="url" type="url" inputmode="url" placeholder="Paste a video, music, photo or YouTube link" aria-label="Link" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <button class="primary" type="submit" id="bGo">Play</button>
+  </form>
+  <div class="msg" id="linkMsg" role="status"></div>
+</section>
+
+<section class="card" aria-labelledby="hHelp">
+  <h2 id="hHelp">How to cast from...</h2>
+  <details><summary>iPhone / iPad</summary><div>
+    <p>To mirror the screen: Control Center, then <b>Screen Mirroring</b>, then <b>Projector (OpenCast)</b>. It mirrors the whole screen with sound, no limit.</p>
+    <p>Or use this page: tap <b>Choose from this phone</b> to send photos and videos, or paste a link.</p>
+  </div></details>
+  <details><summary>Android</summary><div>
+    <p>Easiest: use this page to send a file or a link.</p>
+    <p>To mirror the screen: open this page on the phone and use <b>Share this phone's screen</b>.</p>
+    <p>Apps like BubbleUPnP or Web Video Caster can cast to <b>Projector (OpenCast)</b>.</p>
+  </div></details>
+  <details><summary>Mac</summary><div>
+    <p>To mirror the screen: Control Center, then <b>Screen Mirroring</b>, then <b>Projector (OpenCast)</b>. It mirrors the whole screen with sound, no limit.</p>
+    <p>Or open the TVCast menu-bar app and pick <b>Projector (OpenCast)</b>. Or just use this page.</p>
+  </div></details>
+  <details><summary>Windows</summary><div>
+    <p>To mirror the screen: open this page on the PC in Chrome or Edge, and click <b>Share this computer's screen</b>.</p>
+    <p>For a video file: right-click it, choose <b>Cast to device</b>, then <b>Projector (OpenCast)</b>.</p>
+  </div></details>
+  <details><summary>YouTube</summary><div>
+    <p>Open <b>SmartTube</b> on the projector, then Settings, Remote control. In the YouTube app on your phone choose <b>Watch on TV</b>, then <b>Link with TV code</b>.</p>
+    <p>It works through YouTube's servers, so it works even on a VPN or mobile data. You can also paste a YouTube link above and it opens in SmartTube.</p>
+  </div></details>
+  <details id="help-vpn"><summary>On a VPN?</summary><div>
+    <p>Casting stays inside your home network. Some VPNs send it out to the internet instead and it fails.</p>
+    <p>Fix: in the VPN app turn on <b>Allow LAN access</b>, <b>Bypass LAN</b> or <b>Local network sharing</b>. Or pause the VPN while you cast.</p>
+    <p>If the projector does not show up in a cast app, VPNs often block discovery. This page still works: open <code id="selfUrl">http://192.168.1.28:8090</code></p>
+  </div></details>
+</section>
+<footer id="foot">OpenCast</footer>
+</main>
+
+<p style="text-align:center;font-size:.85rem;opacity:.7"><a href="/licences.txt">Free software: licences and source code</a></p>
+<script>
+(function(){
+"use strict";
+var $=function(id){return document.getElementById(id)};
+if(!/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)){$("pc").hidden=false;$("pcGo").href="https://"+location.hostname+":8443/"}
+if(/Android/i.test(navigator.userAgent)){$("phone").hidden=false;$("phoneGo").href="intent://"+location.hostname+"#Intent;scheme=opencast;package=org.opencast.share;S.browser_fallback_url="+encodeURIComponent(location.origin+"/share.apk")+";end"}
+var online=null, fails=0, st=null, dragging=false, timer=null, busyCtl=false;
+
+function fmt(ms){
+  ms=Math.max(0,Math.floor(ms/1000));
+  var h=Math.floor(ms/3600),m=Math.floor(ms%3600/60),s=ms%60;
+  return (h?h+":"+(m<10?"0":"")+m:m)+":"+(s<10?"0":"")+s;
+}
+function fmtSize(b){
+  if(b>=1073741824)return (b/1073741824).toFixed(1)+" GB";
+  if(b>=1048576)return (b/1048576).toFixed(1)+" MB";
+  return Math.max(1,Math.round(b/1024))+" KB";
+}
+function setMsg(el,cls,txt){el.className="msg "+cls;el.textContent=txt}
+
+/* ---------- API ---------- */
+function api(path,body,ms){
+  var ctl=window.AbortController?new AbortController():null;
+  var t=setTimeout(function(){ctl&&ctl.abort()},ms||5000);
+  var opt={cache:"no-store"};
+  if(body!==undefined){opt.method="POST";opt.headers={"Content-Type":"application/json"};opt.body=JSON.stringify(body)}
+  if(ctl)opt.signal=ctl.signal;
+  return fetch(path,opt).then(function(r){
+    clearTimeout(t);
+    return r.json().catch(function(){return {ok:false,error:"Bad reply from projector"}}).then(function(j){j._status=r.status;return j});
+  },function(e){clearTimeout(t);throw e});
+}
+function control(action,value){
+  var b={action:action};if(value!==undefined)b.value=value;
+  return api("/api/control",b).then(function(j){
+    if(!j.ok)showCtlErr(j.error);
+    poll(true);
+  },function(){setOnline(false);});
+}
+function showCtlErr(e){var m=$("meta");m.textContent=e||"That did not work.";}
+
+/* ---------- connection ---------- */
+function setOnline(v){
+  if(v===online)return;online=v;
+  $("conn").className="conn "+(v?"ok":"bad");
+  $("offline").className="banner"+(v?"":" show");
+  if(!v)$("connTxt").textContent="Not connected";
+}
+
+/* ---------- status polling ---------- */
+function poll(now){
+  clearTimeout(timer);
+  if(document.hidden)return;
+  api("/api/status",undefined,4000).then(function(j){
+    if(!j||!j.ok)throw 0;
+    fails=0;setOnline(true);st=j;render(j);
+    if(j.device)$("connTxt").textContent=j.device;
+    if(j.ip){$("selfUrl").textContent="http://"+j.ip+":8090"}
+    if(j.version)$("foot").textContent="OpenCast "+j.version;
+    onStatusForQueue(j);
+  }).catch(function(){
+    fails++;if(fails>=2)setOnline(false);
+  }).then(function(){
+    clearTimeout(timer);
+    if(!document.hidden)timer=setTimeout(poll,online===false?3000:1000);
+  });
+}
+document.addEventListener("visibilitychange",function(){
+  if(document.hidden)clearTimeout(timer);else poll(true);
+});
+
+function render(s){
+  var idle=(s.state==="IDLE"||s.state==="STOPPED")||s.kind==="none";
+  var title=s.title||"";if(!title&&s.uri){var raw=s.uri.split("?")[0].split("/").pop()||"";try{title=decodeURIComponent(raw)}catch(e){title=raw}}
+  $("title").textContent=idle&&!s.title?"Nothing playing":(title||"Untitled");
+  var chip=$("state");chip.textContent=s.state;chip.className="chip "+s.state;
+  var kind=s.kind==="none"?"":s.kind;
+  var src=s.source==="web"?"sent from the web page":s.source==="dlna"?"cast from an app":"";
+  $("meta").textContent=idle?"Send a file or paste a link below.":[kind,src].filter(Boolean).join(" - ");
+  var isImg=s.kind==="image", hasTime=!idle&&!isImg&&s.durationMs>0;
+  $("seekWrap").className="seek"+(hasTime?"":" hide");
+  $("bBack").classList.toggle("hide",idle||isImg);
+  $("bFwd").classList.toggle("hide",idle||isImg);
+  $("bPlay").classList.toggle("hide",idle||isImg);
+  $("ctl").className="row "+((idle||isImg)?"":"r4");
+  $("bStop").disabled=idle;
+  if(hasTime&&!dragging){
+    var p=Math.min(1000,Math.round(s.positionMs/s.durationMs*1000));
+    var sk=$("seek");sk.value=p;sk.style.setProperty("--p",(p/10)+"%");
+    $("tPos").textContent=fmt(s.positionMs);
+  }
+  if(hasTime)$("tDur").textContent=fmt(s.durationMs);
+  var playing=s.state==="PLAYING"||s.state==="LOADING";
+  $("bPlay").innerHTML=playing?"&#10074;&#10074;":"&#9654;&#65038;";
+  $("bPlay").setAttribute("aria-label",playing?"Pause":"Play");
+  var v=Math.max(0,Math.min(100,s.volume|0));
+  $("volFill").style.width=(s.muted?0:v)+"%";
+  $("volTxt").textContent=s.muted?"Muted":v+"%";
+  $("bMute").textContent=s.muted?"Unmute":"Mute";
+  $("bMute").setAttribute("aria-pressed",s.muted?"true":"false");
+}
+
+/* ---------- controls ---------- */
+$("bPlay").onclick=function(){control("toggle")};
+$("bStop").onclick=function(){control("stop")};
+$("bBack").onclick=function(){control("seekBy",-10000)};
+$("bFwd").onclick=function(){control("seekBy",10000)};
+$("bVolDn").onclick=function(){control("volumeBy",-10)};
+$("bVolUp").onclick=function(){control("volumeBy",10)};
+$("bMute").onclick=function(){control("mute",st&&st.muted?0:1)};
+var sk=$("seek");
+function skPreview(){
+  var p=sk.value/10;sk.style.setProperty("--p",p+"%");
+  if(st&&st.durationMs)$("tPos").textContent=fmt(sk.value/1000*st.durationMs);
+}
+sk.addEventListener("input",function(){dragging=true;skPreview()});
+sk.addEventListener("change",function(){
+  if(st&&st.durationMs)control("seek",Math.round(sk.value/1000*st.durationMs));
+  setTimeout(function(){dragging=false},400);
+});
+
+/* ---------- play a link ---------- */
+$("linkForm").onsubmit=function(e){
+  e.preventDefault();
+  var m=$("linkMsg"),u=$("url").value.trim();
+  if(!u){setMsg(m,"err","Paste a link first.");return}
+  if(!/^https?:\/\//i.test(u)){
+    if(/^[\w-]+(\.[\w-]+)+(\/|$)/.test(u))u="https://"+u;
+    else{setMsg(m,"err","That does not look like a web link. It should start with http:// or https://");return}
+  }
+  $("bGo").disabled=true;setMsg(m,"","Sending...");
+  api("/api/play",{url:u},15000).then(function(j){
+    $("bGo").disabled=false;
+    if(j.ok){
+      setMsg(m,"ok",j.handledBy==="smarttube"?"Sent to SmartTube on the projector (YouTube).":"Playing on the projector.");
+      $("url").value="";poll(true);
+    }else if(j._status===400||j._status===415||j._status===422){
+      setMsg(m,"err","The projector can't play that link. Try a direct video, music or photo link, or a YouTube link."+(j.error?" ("+j.error+")":""));
+    }else setMsg(m,"err",j.error||"The projector could not play that link.");
+  },function(){$("bGo").disabled=false;setOnline(false);setMsg(m,"err","Can't reach the projector. Check you are on the same Wi-Fi.")});
+};
+
+/* ---------- uploads ---------- */
+var queue=[], cur=-1, xhr=null, holding=false, waitEnd=false, cancelled=false;
+
+$("file").onchange=function(){
+  var fs=this.files;if(!fs||!fs.length)return;
+  if(cur>=0&&xhr)xhr.abort();
+  queue=[];for(var i=0;i<fs.length;i++)queue.push({f:fs[i],s:"wait",txt:"Waiting"});
+  this.value="";cur=-1;holding=false;waitEnd=false;cancelled=false;
+  drawQueue();next();
+};
+function kindOf(f){
+  var t=f.type||"";if(t.indexOf("image/")===0)return"image";
+  if(t.indexOf("audio/")===0)return"audio";if(t.indexOf("video/")===0)return"video";
+  var n=f.name.toLowerCase();
+  if(/\.(jpe?g|png|gif|webp|heic|bmp)$/.test(n))return"image";
+  if(/\.(mp3|m4a|aac|wav|flac|ogg)$/.test(n))return"audio";
+  return"video";
+}
+function drawQueue(){
+  var ul=$("queue");ul.innerHTML="";
+  queue.forEach(function(q,i){
+    var li=document.createElement("li");li.className=q.s;
+    var n=document.createElement("div");n.className="n";
+    var a=document.createElement("span");a.textContent=q.f.name;
+    var b=document.createElement("span");b.className="st";b.id="qs"+i;b.textContent=q.txt;
+    n.appendChild(a);n.appendChild(b);li.appendChild(n);
+    if(q.s==="up"){
+      li.insertAdjacentHTML("beforeend",'<div class="pbar"><i id="pb"></i></div><div class="pinfo"><span id="pp">0%</span><span id="ps"></span></div>');
+    }
+    ul.appendChild(li);
+  });
+  var up=cur>=0&&queue[cur]&&queue[cur].s==="up";
+  var left=queue.filter(function(q){return q.s==="wait"}).length;
+  $("qact").className="qact"+((up||holding)?"":" hide");
+  $("bCancel").textContent=up?"Cancel upload":"Clear";
+  var bn=$("bNext");
+  if(holding&&left){bn.className="primary";bn.textContent="Send next ("+left+" left)"}
+  else bn.className="primary hide";
+}
+function next(){
+  var i=-1;for(var k=0;k<queue.length;k++){if(queue[k].s==="wait"){i=k;break}}
+  holding=false;waitEnd=false;
+  if(i<0){cur=-1;drawQueue();return}
+  cur=i;upload(queue[i]);
+}
+function upload(q){
+  q.s="up";q.txt="Sending";drawQueue();
+  var x=xhr=new XMLHttpRequest(),t0=Date.now(),lastT=t0,lastL=0,speed=0,sentAll=false;
+  x.open("POST","/api/upload?name="+encodeURIComponent(q.f.name));
+  x.setRequestHeader("Content-Type",q.f.type||"application/octet-stream");
+  x.timeout=0;
+  x.upload.onprogress=function(e){
+    if(!e.lengthComputable)return;
+    var now=Date.now(),dt=(now-lastT)/1000;
+    if(dt>=0.4){var inst=(e.loaded-lastL)/dt;speed=speed?speed*.6+inst*.4:inst;lastT=now;lastL=e.loaded}
+    var p=Math.floor(e.loaded/e.total*100);
+    var pb=$("pb");if(!pb)return;
+    pb.style.width=p+"%";
+    var left=speed>0?(e.total-e.loaded)/speed:0;
+    $("pp").textContent=p>=100?"Starting on projector...":p+"%  ("+fmtSize(e.loaded)+" of "+fmtSize(e.total)+")";
+    $("ps").textContent=p>=100?"":(speed>0?fmtSize(speed)+"/s"+(left>1?" - "+fmt(left*1000)+" left":""):"");
+    if(p>=100)sentAll=true;
+  };
+  x.onload=function(){
+    xhr=null;var j={};try{j=JSON.parse(x.responseText)}catch(e){}
+    if(x.status>=200&&x.status<300&&j.ok!==false){
+      q.s="done";q.txt="Sent";
+      var kind=kindOf(q.f),more=queue.some(function(z){return z.s==="wait"});
+      if(more){holding=true;waitEnd=(kind!=="image");cur=-1;
+        // images: wait for "Send next". video/audio: auto-send when playback ends.
+        if(waitEnd)q.txt="Sent - next one starts when this ends";
+      }else cur=-1;
+      drawQueue();poll(true);
+    }else fail(q,x.status,j.error);
+  };
+  x.onerror=function(){xhr=null;fail(q,0)};
+  x.onabort=function(){xhr=null;if(q.s==="up"){q.s="fail";q.txt="Cancelled";cur=-1;drawQueue();if(!cancelled)return}};
+  x.send(q.f);
+}
+function fail(q,code,err){
+  q.s="fail";cur=-1;
+  if(code===413){q.txt="Too big";showUp("Too big for the projector. It does not have enough free space for this file. Try a smaller or shorter one.")}
+  else if(code===0){q.txt="Failed";setOnline(false);showUp("Lost contact with the projector. Check you are on the same Wi-Fi (and VPN allows LAN access), then try again.")}
+  else{q.txt="Failed";showUp(err||"The projector could not accept this file (error "+code+").")}
+  holding=queue.some(function(z){return z.s==="wait"});waitEnd=false;
+  drawQueue();
+}
+function showUp(t){
+  var li=document.createElement("li");li.className="fail";li.setAttribute("role","alert");li.textContent=t;li.style.color="#ffb3ab";
+  $("queue").appendChild(li);
+}
+function onStatusForQueue(s){
+  if(holding&&waitEnd&&(s.state==="STOPPED"||s.state==="IDLE")){next()}
+}
+$("bNext").onclick=next;
+$("bCancel").onclick=function(){
+  if(xhr){cancelled=true;xhr.abort();
+    queue.forEach(function(q){if(q.s==="wait"){q.s="fail";q.txt="Skipped"}});holding=false;cur=-1;drawQueue();cancelled=false;return}
+  queue=[];holding=false;cur=-1;drawQueue();
+};
+window.addEventListener("beforeunload",function(e){if(xhr){e.preventDefault();e.returnValue=""}});
+
+poll(true);
+})();
+</script>
+</body>
+</html>

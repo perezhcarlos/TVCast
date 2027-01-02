@@ -1,0 +1,58 @@
+--- a/lib/raop_buffer.c
++++ b/lib/raop_buffer.c
+@@ -173,7 +173,9 @@
+         return -1;
+     }
+     /* before time is synchronized, some empty data packets are sent */
+-    if (datalen == 12 || (datalen == 16 && !memcmp(&data[12], empty_packet_marker, 4))) {
++    /* (Apple's AAC-ELD encoder also makes this packet out of plain silence, so once sound
++     * has started it must keep its place: a gap here would be waited for like a lost packet) */
++    if (datalen == 12 || (raop_buffer->is_empty && datalen == 16 && !memcmp(&data[12], empty_packet_marker, 4))) {
+         return 0;
+     }
+     int payload_size = datalen - 12;
+@@ -239,15 +241,20 @@
+ 
+     /* Get the first buffer entry for inspection */
+     raop_buffer_entry_t *entry = &raop_buffer->entries[raop_buffer->first_seqnum % RAOP_BUFFER_LENGTH];
+-    if (no_resend) {
++    if (no_resend > 0) {
+         /* If we do no resends, always return the first entry */
+     } else if (!entry->filled) {
+         /* Check how much we have space left in the buffer */
+-        if (entry_count < RAOP_BUFFER_LENGTH) {
++        /* a negative no_resend is how many entries to wait for a resend */
++        if (entry_count < (no_resend < 0 ? -no_resend : RAOP_BUFFER_LENGTH)) {
+             /* Return nothing and hope resend gets on time */
+             return NULL;
+         }
+-        /* Risk of buffer overrun, return empty buffer */
++        /* Waited long enough: go on after the gap */
++        while (!entry->filled && seqnum_cmp(raop_buffer->first_seqnum, raop_buffer->last_seqnum) < 0) {
++            raop_buffer->first_seqnum += 1;
++            entry = &raop_buffer->entries[raop_buffer->first_seqnum % RAOP_BUFFER_LENGTH];
++        }
+     }
+ 
+     /* Update buffer and validate entry */
+--- a/lib/raop_rtp.c
++++ b/lib/raop_rtp.c
+@@ -588,7 +588,7 @@
+                  raop_rtp->initial_sync = true;
+             }	    
+ 
+-            if (packetlen == 12 ||(packetlen == 16 && memcmp(packet + 12, no_data_marker, 4) == 0)) {
++            if (packetlen == 12) {        /* the no_data_marker is handled by raop_buffer_enqueue */
+                 /* this is a "no data" packet */
+ 	        /* the first such packet could be used to provide the initial rtptime and seqnum formerly given in the RECORD request */
+                 continue;
+@@ -609,7 +609,8 @@
+                 unsigned short seqnum = 0;
+                 uint32_t rtp_timestamp = 0;
+ 
+-                while ((payload = raop_buffer_dequeue(raop_rtp->buffer, &payload_size, &rtp_timestamp, &seqnum, no_resend))) {
++                while ((payload = raop_buffer_dequeue(raop_rtp->buffer, &payload_size, &rtp_timestamp, &seqnum,
++                                                      no_resend ? 1 : raop_rtp->ct == 8 ? -24 : 0))) {
+                     audio_decode_struct audio_data; 
+                     audio_data.rtp_time = rtp_timestamp;
+                     audio_data.seqnum = seqnum;
